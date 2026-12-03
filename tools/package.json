@@ -2,7 +2,7 @@
   "name": "controller-tools",
   "private": true,
   "dependencies": {
-    "vercel": "59.25.4"
+    "vercel": "68.4.0"
   },
   "overrides": {
     "tar": "7.5.22"

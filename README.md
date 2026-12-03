@@ -1,54 +1,114 @@
 # BWI Deployment Controller
 
-Promotes accepted releases of Basin Water Intelligence (BWI) to production.
+Promotes accepted releases of Basin Water Intelligence (BWI) to Vercel and watches production.
 
 This repository contains no application source. The source is private. The controller reads one allow-listed,
 pinned release tag from the private source repository `iwmiwaplus/BWI` and deploys exactly that tag.
 
-**Target:** production (Vercel project `bip-iwmi`)\
-**Trigger:** manual only\
+**Targets:** production (always), staging (optional)\
+**Vercel project:** `bip-iwmi`\
+**Trigger:** manual only, plus a health check every 30 minutes\
 **Organization:** IWMI
 
 ---
 
+## Targets
+
+| | Production | Staging (optional) |
+| --- | --- | --- |
+| Tags | plain `vX.Y.Z` only | `vX.Y.Z-rc.N` only |
+| Allow-list | [`releases/production.json`](releases/production.json) | [`releases/staging.json`](releases/staging.json) |
+| GitHub environment | `production` | `staging` |
+| Vercel deployment | production (`pull --environment=production`, `build --prod`, `deploy --prebuilt --prod`) | preview (`pull --environment=preview`, `build`, `deploy --prebuilt`) |
+| Route checks | `PRODUCTION_URL` (public) | the deployment's own URL, through deployment protection with the automation bypass header |
+| On failed route checks | automatic rollback to the previous production deployment | the run fails, production is untouched |
+| Concurrency group | `promote-production` | `promote-staging` |
+
+Staging is optional. A project without it leaves out the `staging` environment and the `STAGING_ENABLED` variable.
+The workflow then refuses a staging run in preflight with `staging-not-configured`, before the `staging`
+environment is ever named, so GitHub never creates it. When staging is used, promote to production the same commit
+that passed staging, tagged `vX.Y.Z`.
+
 ## Principles
 
-- **Manual only.** Runs start from `workflow_dispatch`, never from a push, pull request or schedule.
-- **Allow-listed and pinned.** A tag deploys only if [`releases/production.json`](releases/production.json) lists
-  it, and its tag object, commit and tree match exactly. The commit must also be on the source repository's `main`.
-- **Human approval.** The `promote` job runs in the protected `production` environment and waits for a reviewer.
+- **Manual only.** Promotions start from `workflow_dispatch`, never from a push, pull request or schedule.
+- **Allow-listed and pinned.** A tag deploys only if the target's allow-list lists it, and its tag object, commit
+  and tree match exactly. The commit must also be on the source repository's `main`. Each target accepts only its
+  own tag form.
+- **Human approval.** The `promote` job runs in the protected `production` or `staging` environment and waits for a
+  reviewer.
 - **Fresh runs only.** A run must be a first attempt whose head commit is the current `main`. Re-runs are refused
   (`stale-run`), because they would replay an older workflow file and allow-list.
 - **Public logs, no secrets.** This repository and its Actions logs are public. Steps print only
-  `stage <name>: ok` or `stage <name>: FAIL (exit N)`, plus a small, fixed set of failure codes. They never print
-  secret values, source, or tool output.
-- **Environment-scoped secrets.** Every secret lives in `production`, never at repository level. Each is passed only
-  to the step that needs it, as an environment variable, never on a command line.
+  `stage <name>: ok` or `stage <name>: FAIL (exit N)`, plus a small, fixed set of lines and failure codes. They never
+  print secret values, source, tool output or response bodies.
+- **Environment-scoped secrets.** Every secret lives in its environment, never at repository level. Each is passed
+  only to the steps that need it, as an environment variable, never on a command line.
 
 ## How a promotion runs
 
-The only input is `release_tag`, e.g. `v1.0.0`. Each run is titled `Promote production <tag> by @<actor>`.
+The inputs are `release_tag`, e.g. `v1.0.0`, and `target` (`production` by default, or `staging`). Each run is
+titled `Promote <target> <tag> by @<actor>`.
 
 | # | Stage | What happens |
 | --- | --- | --- |
-| 1 | Preflight (no secrets, before approval) | `check-run.sh` confirms the dispatcher is the release promoter, the run is fresh and on current `main`, and the tag is listed. The tag, commit and tree go to the job summary for the reviewer. |
-| 2 | Approval | A reviewer approves the `promote` job in `production`. |
-| 3 | Re-check | `promote` repeats `check-run.sh` itself and never trusts preflight's outputs. |
+| 1 | Preflight (no secrets, before approval) | `check-run.sh` confirms the dispatcher is the release promoter and the run is fresh and on current `main`. `check-target.sh` confirms the tag form suits the target and that staging is enabled. The tag must be in the target's allow-list. The target, tag, commit and tree go to the job summary for the reviewer. |
+| 2 | Approval | A reviewer approves the `promote` job in the target's environment. |
+| 3 | Re-check | `promote` repeats the run and target checks and never trusts preflight's outputs. It then confirms the environment holds every secret it needs, and for production a valid `PRODUCTION_URL`. |
 | 4 | Fetch and verify | The tag is fetched over SSH with a read-only deploy key and verified against the allow-list. |
-| 5 | Tools | The Vercel CLI is installed from this repository's own lockfile (`tools/`), and its digest is recorded before any application code exists. |
-| 6 | Application | `npm ci --ignore-scripts`, Vercel configuration pull, build (with no token), tool re-check, then deploy. The build produces the Vite single-page app and the `api/index.ts` function that the source's `vercel.json` configures. |
-| 7 | Identify and check | `deploy-identity.sh` fails closed unless the deploy produced exactly one `READY` production deployment. Then `/` and `/api/health` must return 200 on the deployment URL, and the tag, commit, tree and deployment id are recorded. |
+| 5 | Tools | The Vercel CLI is installed twice from this repository's lockfile (`tools/`). `check-native.sh` confirms each copy holds the lockfile's native binary, and the digest is recorded before any application code exists. |
+| 6 | Application | `npm ci --ignore-scripts` and the Vercel configuration pull. For production, the deployment that `PRODUCTION_URL` serves now is recorded as the rollback target. Then the build (with no token), the tool re-check, and the deploy from the verified copy. |
+| 7 | Identify | `deploy-identity.sh` fails closed unless the deploy produced exactly one `READY` deployment of the right kind: target and environment `production`, or a `preview` for staging. For production, `PRODUCTION_URL` must then serve that deployment (`alias-not-updated` otherwise). |
+| 8 | Check | Production: `/` and `/api/health` on `PRODUCTION_URL` must return 200, and `/` must send the security headers (up to three attempts). Staging: `/` and `/api/health` on the deployment URL must return 200 with the bypass header. |
+| 9 | Roll back (production, only when step 8 fails) | `vercel rollback` restores the recorded previous deployment and prints `rollback: ok` or `rollback: FAIL`. The job fails either way. |
+| 10 | Record | The target, tag, commit, tree and deployment id go to the job summary. |
 
-The release promoter is the repository variable `RELEASE_PROMOTER` (`s19835`). Runs share the concurrency group
-`promote-production`. GitHub keeps at most one pending run per group, so a new dispatch replaces an older pending
-one. Check the run queue before dispatching.
+GitHub keeps at most one pending run per concurrency group, so a new dispatch replaces an older pending one for the
+same target. Check the run queue before dispatching.
 
-## Secrets (`production` environment)
+**After a rollback.** Vercel stops assigning production domains to new production deployments after a rollback,
+until the rollback is undone. A later promotion then stops at `alias-not-updated` without touching the live site.
+Fix the release, then undo the rollback (promote the intended deployment) in the Vercel dashboard before the next
+promotion.
 
-| Secret | Used for |
+## Monitoring
+
+[`health.yml`](.github/workflows/health.yml) runs every 30 minutes, and on demand. It has no secrets, only
+`contents: read` and `issues: write`. It checks `PRODUCTION_URL` with [`health-check.sh`](scripts/health-check.sh):
+`/` and `/api/health` must return 200, and `/` must send `X-Content-Type-Options: nosniff`, `X-Frame-Options`
+(`DENY` or `SAMEORIGIN`), `Strict-Transport-Security` with a positive `max-age`, and a `Referrer-Policy`. It logs
+status codes and header names only. It tries twice before failing.
+
+On failure, [`incident.sh`](scripts/incident.sh) opens one issue labelled `incident`, or comments on the one already
+open. When a later check passes, it closes the issue. GitHub disables scheduled workflows in a public repository
+after 60 days without commits. Re-enable it from the Actions tab if that happens.
+
+## Secrets and variables
+
+Secrets, per environment:
+
+| Secret | `production` | `staging` | Used for |
+| --- | --- | --- | --- |
+| `SOURCE_DEPLOY_KEY` | yes | yes | Read-only SSH access to the source tag |
+| `VERCEL_TOKEN` | yes | yes | Pull, inspect, deploy and rollback. Short-lived, and scoped to the team. |
+| `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | yes | yes | The Vercel team and project. These are secrets so they are masked in the public log. |
+| `VERCEL_AUTOMATION_BYPASS_SECRET` | no | yes | The `x-vercel-protection-bypass` header for staging route checks. It is written to a file under `umask 077` and passed to curl as `-H @file`, never on argv. |
+
+Repository variables:
+
+| Variable | Value |
 | --- | --- |
-| `SOURCE_DEPLOY_KEY` | Read-only SSH access to the source tag |
-| `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | The application deploy. The IDs are secrets so they are masked in the public log. |
+| `RELEASE_PROMOTER` | The only GitHub user who may dispatch a promotion: `s19835` |
+| `PRODUCTION_URL` | The public production origin, `https://` and host only, with no trailing slash, e.g. `https://<project>.vercel.app` |
+| `STAGING_ENABLED` | `true` only when the `staging` environment is set up. Leave it unset otherwise. |
+
+## Separation of duties
+
+Today one person, `s19835`, is the release promoter, the code owner and the environment reviewer. Once someone else
+is available, a second approver is strongly recommended:
+- Add them as a required reviewer on the `production` environment, and turn on "Prevent self-review".
+- Add them in [`CODEOWNERS`](.github/CODEOWNERS), which has a commented example line.
+- Require two approvals on `main`, so an allow-list entry needs a second pair of eyes.
 
 ## Security notes
 
@@ -57,21 +117,63 @@ The workflow guards against this:
 - The build cannot pass anything to later steps; its `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT` and summary files
   are emptied.
 - `Verify tools` fails with `tool-integrity` if a loader or preload variable is set, or if the tool digest changed.
-- Deploy runs from a separate, pre-installed copy of the CLI with an empty global configuration.
+- Deploy, the alias check and rollback run from a separate, pre-installed copy of the CLI with an empty global
+  configuration.
+- The rollback target is recorded before any application code runs.
+
+**The native CLI binary.** Vercel CLI 68.4.0 is a launcher (`dist/vc.js`) that runs a native binary from the
+platform package `@vercel/vc-native-linux-x64`. That package is an optional dependency pinned in the lockfile with a
+sha512 integrity, and `npm ci --ignore-scripts` installs it, because it needs no install script. Only when the
+package is missing does the launcher download the binary at run time (`dist/native-download.js`), from the npm
+registry into `$XDG_CACHE_HOME/com.vercel.cli/native/`. That location is outside every digested directory.
+`check-native.sh` refuses that case, so the binary that runs is always the one from the lockfile, and it is covered
+by the tool digest.
 
 **Accepted residual risk.** A process started during the build could keep running into the deploy step on the same
 VM. Hosted runners also grant passwordless sudo. The in-job checks stop accidental or untargeted tampering, not a
 targeted attacker. This is mitigated by a short-lived Vercel token. Removing it entirely would need a separate
-deploy job fed by build artifacts, which a public repository rules out.
+deploy job fed by build artifacts, which a public repository rules out. The staging bypass secret is exposed to the
+same risk, but it only reaches preview deployments.
 
-The route checks call the deployment's own `*.vercel.app` URL. If Vercel deployment protection covers that URL,
-the checks fail with `routes: FAIL / 401` and nothing else changes; the deployment is already live by then.
+## Setup checklist for a new project
+
+1. **Source repository**, private, in the organisation. It needs CI on pull requests, protected `main`, and annotated
+   release tags on `main`.
+2. **Controller repository**, a copy of this one in the personal account. Update the source repository in
+   `releases/*.json` and in the case 19 check of `tests/run.sh`, the Vercel project name in this README, and
+   [`CODEOWNERS`](.github/CODEOWNERS). Run `gitleaks git` on it. Make it public only after steps 3 to 6, because
+   protected environments with required reviewers need a public repository on the free plan.
+3. **Deploy key.** Generate a new SSH key pair. Add the public half to the source repository as a read-only deploy
+   key. This needs a source admin. Store the private half as `SOURCE_DEPLOY_KEY` in each environment.
+4. **Environments.** Create `production` with a required reviewer and deployment branches limited to `main`. For
+   staging, create `staging` the same way.
+5. **Secrets** per environment, as in the table above. Use a Vercel token scoped to the project's team, with an
+   expiry. Set each value with `gh secret set NAME --env <environment>` from stdin, never on argv.
+6. **Variables:** `RELEASE_PROMOTER` and `PRODUCTION_URL`, plus `STAGING_ENABLED=true` when staging exists.
+7. **Vercel project.** Disconnect its Git integration, so that no push deploys anything. Keep deployment protection
+   on for preview URLs. For staging, create a "Protection Bypass for Automation" secret. Check that the project's
+   Node.js version is one the pinned CLI supports. Make the first production deployment some other way, because a
+   production promotion needs a live `PRODUCTION_URL` to record as its rollback target.
+8. **Dry run.** Promote an `-rc` tag to staging, if there is one, then the matching plain tag to production.
+
+## Backend readiness
+
+The BWI app has no database or storage today. When it gains one, add a migration stage to the promote job before
+**Install**, as the Manuscript Review Tracker controller does with Supabase. That stage uses a checksum-pinned CLI,
+links, previews, then applies the migrations, and runs no application code. Its secrets must be env-scoped and its
+steps quiet.
+- Add the stage to staging first, and run every migration there before production.
+- Before the first production migration, require automated backups and a restore test that has actually been run.
+- Make migrations backward compatible with the previous release. A rollback restores the previous application but
+  not the previous schema.
 
 ## Adding a release
 
-Open a pull request that adds exactly one entry to [`releases/production.json`](releases/production.json), with the
-tag's `tag_object`, `commit` and `tree`. It is reviewed under [`CODEOWNERS`](.github/CODEOWNERS). Only entries on
-`main` can be promoted. The tag must be annotated and point at a commit on the source repository's `main`.
+Open a pull request that adds exactly one entry to the target's allow-list: a plain `vX.Y.Z` tag to
+[`releases/production.json`](releases/production.json), or a `vX.Y.Z-rc.N` tag to
+[`releases/staging.json`](releases/staging.json). Give the tag's `tag_object`, `commit` and `tree`. It is reviewed
+under [`CODEOWNERS`](.github/CODEOWNERS). Only entries on `main` can be promoted. The tag must be annotated and point
+at a commit on the source repository's `main`.
 
 Read the three values from a clone of the source repository with the tag fetched:
 
@@ -96,11 +198,13 @@ The entry then looks like this:
 
 | Path | Contents |
 | --- | --- |
-| `.github/workflows/promote-production.yml` | The promotion workflow |
-| `releases/` | The release allow-list |
-| `scripts/` | Run checks, source fetch, release verification, deploy identity, tool digest, quiet stage runner, pinned SSH host keys |
+| `.github/workflows/promote-production.yml` | The promotion workflow, for both targets |
+| `.github/workflows/health.yml` | The production health check and incident issues |
+| `.github/dependabot.yml` | Weekly updates for the pinned actions and `tools/` |
+| `releases/` | The release allow-lists, one per target |
+| `scripts/` | Run and target checks, source fetch, release verification, deploy and inspect identity, native binary check, tool digest, quiet stage runner, URL check, health check, incident issues, pinned SSH host keys |
 | `tools/` | The lockfile for the pinned Vercel CLI |
-| `tests/` | Offline tests for the scripts and the workflow |
+| `tests/` | Offline tests for the scripts and workflows |
 
 ## Tests
 
@@ -108,9 +212,9 @@ The entry then looks like this:
 bash tests/run.sh
 ```
 
-This runs the verification, fetch, run-check and log scripts against local fixtures, and checks that the workflow
-uses its secrets only in step environments. It touches neither GitHub nor live infrastructure. It needs `git`,
-`jq` and `ruby`.
+This runs every script, and the workflows' own step bodies, against local fixtures and stub `vercel`, `curl` and
+`gh` commands. It also checks the workflow structure: where secrets appear, the permissions, the target wiring and
+the rollback condition. It touches neither GitHub nor live infrastructure. It needs `git`, `jq` and `ruby`.
 
 ## License
 

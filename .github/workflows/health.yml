@@ -1,0 +1,62 @@
+name: Production health
+run-name: 'Production health'
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: production-health
+  cancel-in-progress: false
+
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout controller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Status codes and header names only. Two attempts, so a single dropped
+      # request does not open an incident.
+      - name: Check production
+        id: check
+        shell: bash
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          for attempt in 1 2; do
+            if bash scripts/health-check.sh "$PRODUCTION_URL" > "$RUNNER_TEMP/health.txt"; then
+              cat "$RUNNER_TEMP/health.txt"
+              exit 0
+            fi
+            [ "$attempt" -eq 2 ] || sleep "${HEALTH_RETRY_SECONDS:-30}"
+          done
+          cat "$RUNNER_TEMP/health.txt"
+          exit 1
+
+      - name: Open or update incident
+        if: failure() && steps.check.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/incident.sh fail "$RUNNER_TEMP/health.txt"
+
+      - name: Close incident
+        if: success()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/incident.sh ok

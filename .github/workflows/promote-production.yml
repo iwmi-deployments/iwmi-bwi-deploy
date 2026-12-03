@@ -1,18 +1,26 @@
-name: Promote production
-run-name: 'Promote production ${{ inputs.release_tag }} by @${{ github.actor }}'
+name: Promote
+run-name: 'Promote ${{ inputs.target }} ${{ inputs.release_tag }} by @${{ github.actor }}'
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag to promote (e.g. v1.0.0)'
+        description: 'Release tag to promote (production: vX.Y.Z, staging: vX.Y.Z-rc.N)'
         required: true
         type: string
+      target:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options:
+          - production
+          - staging
+        default: production
 
 permissions: {}
 
 concurrency:
-  group: promote-production
+  group: promote-${{ inputs.target }}
   cancel-in-progress: false
 
 jobs:
@@ -33,20 +41,33 @@ jobs:
           RELEASE_PROMOTER: ${{ vars.RELEASE_PROMOTER }}
         run: bash scripts/check-run.sh
 
+      # Refused here, before the promote job names (and so would create) the
+      # GitHub environment: a staging run needs STAGING_ENABLED=true.
+      - name: Check target
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          STAGING_ENABLED: ${{ vars.STAGING_ENABLED }}
+        run: bash scripts/check-target.sh "$TARGET" "$RELEASE_TAG"
+
       - name: Check allowlist
         shell: bash
         env:
+          TARGET: ${{ inputs.target }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: bash scripts/verify-release.sh releases/production.json "$RELEASE_TAG"
+        run: bash scripts/verify-release.sh "releases/$TARGET.json" "$RELEASE_TAG"
 
       - name: Show release for approval
         shell: bash
         env:
+          TARGET: ${{ inputs.target }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          COMMIT=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].commit' releases/production.json)
-          TREE=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].tree' releases/production.json)
+          COMMIT=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].commit' "releases/$TARGET.json")
+          TREE=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].tree' "releases/$TARGET.json")
           {
+            printf 'target: %s\n' "$TARGET"
             printf 'tag: %s\n' "$RELEASE_TAG"
             printf 'commit: %s\n' "$COMMIT"
             printf 'tree: %s\n' "$TREE"
@@ -56,7 +77,7 @@ jobs:
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    environment: production
+    environment: ${{ inputs.target }}
     permissions:
       contents: read
     steps:
@@ -72,36 +93,67 @@ jobs:
           RELEASE_PROMOTER: ${{ vars.RELEASE_PROMOTER }}
         run: bash scripts/check-run.sh
 
+      - name: Check target
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          STAGING_ENABLED: ${{ vars.STAGING_ENABLED }}
+        run: bash scripts/check-target.sh "$TARGET" "$RELEASE_TAG"
+
+      # Before any secret is used: an environment without its secrets (or, for
+      # production, without a valid PRODUCTION_URL) stops the run here.
+      - name: Check deployment configuration
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          if [ -z "$SOURCE_DEPLOY_KEY" ] || [ -z "$VERCEL_TOKEN" ] || \
+             [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            printf 'verify: FAIL deployment-config-missing\n'
+            exit 1
+          fi
+          if [ "$TARGET" = "staging" ]; then
+            if ! [[ "$VERCEL_AUTOMATION_BYPASS_SECRET" =~ ^[A-Za-z0-9_-]{16,}$ ]]; then
+              printf 'verify: FAIL deployment-config-missing\n'
+              exit 1
+            fi
+          else
+            bash scripts/check-url.sh "$PRODUCTION_URL" >/dev/null || {
+              printf 'verify: FAIL production-url-invalid\n'
+              exit 1
+            }
+          fi
+          printf 'config: ok\n'
+
       - name: Fetch source
         shell: bash
         env:
+          TARGET: ${{ inputs.target }}
           SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          SOURCE_REPOSITORY="$(jq -r .source_repository releases/production.json)" \
-            bash scripts/fetch-source.sh releases/production.json "$RELEASE_TAG" "$RUNNER_TEMP/src"
+          SOURCE_REPOSITORY="$(jq -r .source_repository "releases/$TARGET.json")" \
+            bash scripts/fetch-source.sh "releases/$TARGET.json" "$RELEASE_TAG" "$RUNNER_TEMP/src"
 
       - name: Verify release
         shell: bash
         env:
+          TARGET: ${{ inputs.target }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: bash scripts/verify-release.sh releases/production.json "$RELEASE_TAG" "$RUNNER_TEMP/src"
-
-      - name: Check deployment configuration
-        shell: bash
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-        run: |
-          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
-            printf 'verify: FAIL deployment-config-missing\n'
-            exit 1
-          fi
+        run: bash scripts/verify-release.sh "releases/$TARGET.json" "$RELEASE_TAG" "$RUNNER_TEMP/src"
 
       # The installs are npm ci --ignore-scripts of this repository's own lockfile:
       # no application or install-script code runs and no secret is in these steps' env.
       # deploy-tools is the copy Deploy uses; it is not executed before Deploy.
+      # check-native.sh refuses an install without the lockfile's native binary,
+      # the one case where the vercel launcher would download a binary at run time.
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -115,8 +167,6 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/quiet.sh" tools \
             npm ci --ignore-scripts --no-audit --no-fund --userconfig "$RUNNER_TEMP/npmrc-empty" \
             --prefix "$GITHUB_WORKSPACE/tools"
-          bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-version \
-            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" --version
           rm -rf "$RUNNER_TEMP/deploy-tools" "$RUNNER_TEMP/npm-cache-deploy"
           mkdir "$RUNNER_TEMP/deploy-tools"
           : > "$RUNNER_TEMP/npmrc-empty-deploy"
@@ -124,6 +174,10 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/quiet.sh" deploy-tools \
             npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/npm-cache-deploy" \
             --userconfig "$RUNNER_TEMP/npmrc-empty-deploy" --prefix "$RUNNER_TEMP/deploy-tools"
+          bash "$GITHUB_WORKSPACE/scripts/check-native.sh" "$GITHUB_WORKSPACE/tools"
+          bash "$GITHUB_WORKSPACE/scripts/check-native.sh" "$RUNNER_TEMP/deploy-tools"
+          bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-version \
+            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" --version
 
       # Recorded before any application code runs; a step output is held by the
       # runner, out of reach of the build. Re-checked in "Verify tools".
@@ -157,20 +211,62 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/src
         env:
+          TARGET: ${{ inputs.target }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
         run: |
+          case "$TARGET" in
+            production) ENVIRONMENT=production ;;
+            staging) ENVIRONMENT=preview ;;
+            *) exit 1 ;;
+          esac
           bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-pull \
-            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" pull --yes --environment=production
+            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" pull --yes "--environment=$ENVIRONMENT"
+
+      # Production only, before any application code runs: the deployment the
+      # production URL serves now, the target of an automatic rollback.
+      - name: Record previous production
+        id: previous
+        if: inputs.target == 'production'
+        shell: bash
+        working-directory: ${{ runner.temp }}/src
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          bash "$GITHUB_WORKSPACE/scripts/check-url.sh" "$PRODUCTION_URL" >/dev/null || {
+            printf 'verify: FAIL production-url-invalid\n'
+            exit 1
+          }
+          JSON_FILE="$RUNNER_TEMP/controller-logs/vercel-inspect-previous.json"
+          # shellcheck disable=SC2016 # expanded by the inner bash
+          bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-inspect-previous \
+            bash -c 'umask 077; out=$1; shift; "$@" > "$out"' _ "$JSON_FILE" \
+            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" inspect "${PRODUCTION_URL#https://}" --format json
+          if ! IDENTITY=$(bash "$GITHUB_WORKSPACE/scripts/inspect-identity.sh" "$JSON_FILE"); then
+            printf '%s\n' "$IDENTITY"
+            exit 1
+          fi
+          printf 'previous_%s\n' "$IDENTITY" >> "$GITHUB_OUTPUT"
+          printf 'previous: recorded\n'
 
       - name: Build
         shell: bash
         working-directory: ${{ runner.temp }}/src
+        env:
+          TARGET: ${{ inputs.target }}
         run: |
+          case "$TARGET" in
+            production) PROD=(--prod) ;;
+            staging) PROD=() ;;
+            *) exit 1 ;;
+          esac
           STATUS=0
           bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-build \
-            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" build --prod || STATUS=$?
+            "$GITHUB_WORKSPACE/tools/node_modules/.bin/vercel" build "${PROD[@]}" || STATUS=$?
           # Nothing the build wrote to the step files reaches later steps.
           : > "$GITHUB_ENV"
           : > "$GITHUB_PATH"
@@ -213,6 +309,7 @@ jobs:
         shell: bash
         working-directory: ${{ runner.temp }}/src
         env:
+          TARGET: ${{ inputs.target }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
@@ -220,26 +317,114 @@ jobs:
         # log (stderr). The human-format URL on stdout has no trailing newline, so
         # a merged stdout+stderr log glues it to the next progress line.
         run: |
+          case "$TARGET" in
+            production) PROD=(--prod) ;;
+            staging) PROD=() ;;
+            *) exit 1 ;;
+          esac
           JSON_FILE="$RUNNER_TEMP/controller-logs/vercel-deploy.json"
           # shellcheck disable=SC2016 # expanded by the inner bash
           bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-deploy \
             bash -c 'umask 077; out=$1; shift; "$@" > "$out"' _ "$JSON_FILE" \
-            "$RUNNER_TEMP/deploy-tools/node_modules/.bin/vercel" deploy --prebuilt --prod --format json \
+            "$RUNNER_TEMP/deploy-tools/node_modules/.bin/vercel" deploy --prebuilt "${PROD[@]}" --format json \
             --global-config "$RUNNER_TEMP/vercel-global"
-          if ! IDENTITY=$(bash "$GITHUB_WORKSPACE/scripts/deploy-identity.sh" "$JSON_FILE"); then
+          if ! IDENTITY=$(bash "$GITHUB_WORKSPACE/scripts/deploy-identity.sh" "$JSON_FILE" "$TARGET"); then
             printf '%s\n' "$IDENTITY"
             exit 1
           fi
           printf '%s\n' "$IDENTITY" >> "$GITHUB_OUTPUT"
           printf 'deploy: identified\n'
 
-      - name: Verify public routes
+      # A production deploy whose domains were not reassigned (for example after
+      # an earlier rollback, which turns automatic assignment off) would leave the
+      # route checks testing the old deployment. Refused here, before them.
+      - name: Confirm production alias
+        if: inputs.target == 'production'
+        shell: bash
+        working-directory: ${{ runner.temp }}/src
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          JSON_FILE="$RUNNER_TEMP/controller-logs/vercel-inspect-current.json"
+          for attempt in 1 2 3 4 5 6; do
+            # shellcheck disable=SC2016 # expanded by the inner bash
+            if bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-inspect-current \
+                bash -c 'umask 077; out=$1; shift; "$@" > "$out"' _ "$JSON_FILE" \
+                "$RUNNER_TEMP/deploy-tools/node_modules/.bin/vercel" inspect "${PRODUCTION_URL#https://}" \
+                --format json --global-config "$RUNNER_TEMP/vercel-global" >/dev/null \
+              && IDENTITY=$(bash "$GITHUB_WORKSPACE/scripts/inspect-identity.sh" "$JSON_FILE") \
+              && [ "$IDENTITY" = "deployment_id=$DEPLOYMENT_ID" ]; then
+              printf 'alias: ok\n'
+              exit 0
+            fi
+            [ "$attempt" -eq 6 ] || sleep "${ALIAS_RETRY_SECONDS:-10}"
+          done
+          printf 'verify: FAIL alias-not-updated\n'
+          exit 1
+
+      - name: Verify production routes
+        id: routes
+        if: inputs.target == 'production'
+        shell: bash
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          for attempt in 1 2 3; do
+            if bash "$GITHUB_WORKSPACE/scripts/health-check.sh" "$PRODUCTION_URL" > "$RUNNER_TEMP/routes.txt"; then
+              printf 'routes: ok\n'
+              exit 0
+            fi
+            [ "$attempt" -eq 3 ] || sleep "${ROUTES_RETRY_SECONDS:-10}"
+          done
+          grep -v '^health:' "$RUNNER_TEMP/routes.txt" || true
+          printf 'routes: FAIL\n'
+          exit 1
+
+      # Only when the production route checks themselves failed: the new
+      # deployment is live and broken, so the previous one is restored.
+      - name: Roll back production
+        if: failure() && inputs.target == 'production' && steps.routes.outcome == 'failure'
+        shell: bash
+        working-directory: ${{ runner.temp }}/src
+        env:
+          PREVIOUS_ID: ${{ steps.previous.outputs.previous_deployment_id }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [[ "$PREVIOUS_ID" =~ ^dpl_[A-Za-z0-9]+$ ]] \
+            && bash "$GITHUB_WORKSPACE/scripts/quiet.sh" vercel-rollback \
+              "$RUNNER_TEMP/deploy-tools/node_modules/.bin/vercel" rollback "$PREVIOUS_ID" --yes --timeout 5m \
+              --global-config "$RUNNER_TEMP/vercel-global" >/dev/null; then
+            printf 'rollback: ok\n'
+          else
+            printf 'rollback: FAIL\n'
+          fi
+          exit 1
+
+      # The deployment URL sits behind Vercel deployment protection; the bypass
+      # header comes from a file written under umask 077, never from argv.
+      - name: Verify staging routes
+        if: inputs.target == 'staging'
         shell: bash
         env:
           DEPLOY_URL: ${{ steps.deploy.outputs.url }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
         run: |
+          if ! [[ "$VERCEL_AUTOMATION_BYPASS_SECRET" =~ ^[A-Za-z0-9_-]{16,}$ ]]; then
+            printf 'verify: FAIL deployment-config-missing\n'
+            exit 1
+          fi
+          HEADER_FILE=$(umask 077; mktemp "$RUNNER_TEMP/bypass.XXXXXX")
+          trap 'rm -f "$HEADER_FILE"' EXIT
+          printf 'x-vercel-protection-bypass: %s\n' "$VERCEL_AUTOMATION_BYPASS_SECRET" > "$HEADER_FILE"
           for path in / /api/health; do
-            CODE=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 "$DEPLOY_URL$path" || true)
+            CODE=$(curl --silent --proto '=https' --output /dev/null --write-out '%{http_code}' --max-time 20 \
+              -H "@$HEADER_FILE" "$DEPLOY_URL$path" || true)
             CODE=${CODE:-000}
             if [ "$CODE" != "200" ]; then
               printf 'routes: FAIL %s %s\n' "$path" "$CODE"
@@ -251,12 +436,14 @@ jobs:
       - name: Record promotion
         shell: bash
         env:
+          TARGET: ${{ inputs.target }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           DEPLOYMENT_ID: ${{ steps.deploy.outputs.deployment_id }}
         run: |
-          COMMIT=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].commit' releases/production.json)
-          TREE=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].tree' releases/production.json)
+          COMMIT=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].commit' "releases/$TARGET.json")
+          TREE=$(jq -r --arg tag "$RELEASE_TAG" '.releases[$tag].tree' "releases/$TARGET.json")
           {
+            printf 'target: %s\n' "$TARGET"
             printf 'tag: %s\n' "$RELEASE_TAG"
             printf 'commit: %s\n' "$COMMIT"
             printf 'tree: %s\n' "$TREE"

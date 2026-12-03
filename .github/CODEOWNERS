@@ -2,3 +2,7 @@
 /.github/ @s19835
 /releases/ @s19835
 /scripts/ @s19835
+/tools/ @s19835
+# A second reviewer: list both owners on each line, then require two approvals
+# in branch protection, e.g.
+# /releases/ @s19835 @<second-reviewer>
