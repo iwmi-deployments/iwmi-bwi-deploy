@@ -1,0 +1,10 @@
+{
+  "name": "controller-tools",
+  "private": true,
+  "dependencies": {
+    "vercel": "59.25.4"
+  },
+  "overrides": {
+    "tar": "7.5.22"
+  }
+}
