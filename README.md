@@ -194,6 +194,65 @@ The entry then looks like this:
 }
 ```
 
+## Handover
+
+Use this when the person who owns the controller, the deploy key or the Vercel token leaves or hands the app over. BWI values are shown; for another app, substitute its repos and project.
+
+Facts checked against the docs (2026-12-03):
+- A GitHub repo transfer keeps webhooks, secrets and deploy keys ([GitHub docs](https://docs.github.com/en/repositories/creating-and-managing-repositories/transferring-a-repository)). The docs say nothing about **environments and their protection rules**, so verify them after the transfer and recreate them if they're missing.
+- Vercel personal tokens belong to the account that created them, and stop working for the team when that account leaves. Replace them first and revoke them last.
+
+### 1. Prepare the successor (before changing anything)
+- The successor has their own GitHub account, with **admin** on the source repo (`iwmiwaplus/BWI`). An org owner grants this; ideally the successor is an org owner too.
+- The successor is a member of the Vercel team that owns the project (`bip-iwmi`), with a role that can deploy.
+- The successor creates their own local secrets folder, a private folder outside any repo, using the layout in `env template.md`: names only, with their own values.
+
+### 2. Move the controller repo
+- Transfer `s19835/iwmi-bwi-deploy` to the successor's personal account, or to an org account. Settings → Danger zone → Transfer, or `gh api -X POST repos/s19835/iwmi-bwi-deploy/transfer -f new_owner=<successor>`. The repo must stay **public**; on the free plan, environments only work there.
+- Then verify, and recreate anything missing (the steps in "Setup checklist for a new project" above):
+  - environment `production` (and `staging`, if used) exists;
+  - the required reviewer is now the **successor**, and the branch policy is `main` only;
+  - the secrets are listed (`gh secret list --env production -R <new>/iwmi-bwi-deploy`);
+  - the variables `RELEASE_PROMOTER=<successor>` and `PRODUCTION_URL` are set;
+  - the `protect-main` ruleset is active and the Actions workflows are enabled.
+- Update `.github/CODEOWNERS` to the successor, through a PR.
+- Everyone updates their local clone with `git remote set-url origin https://github.com/<new>/iwmi-bwi-deploy.git`.
+
+### 3. Hand over approvals
+- Add the successor as an environment reviewer **before** removing yourself, so there is never a moment with no approver.
+- Better: keep two reviewers from now on (the successor plus a second IWMI person), then raise the ruleset's required approvals to 1.
+
+### 4. Replace the credentials that belong to the outgoing owner
+- **Vercel token:**
+  - The successor creates their own token, scoped to the Vercel team, with an expiry.
+  - They set it as `VERCEL_TOKEN` in each controller environment.
+  - Run one release or staging deploy to prove it works. **Only then** revoke the old token in Vercel.
+  - If the team has a service account, prefer a token owned by that account, so the next handover doesn't need this step.
+- **Deploy key** (it sits in the outgoing owner's secrets folder):
+  - a. The successor generates a new pair: `ssh-keygen -t ed25519 -N "" -C "bwi-deploy-controller (read-only)" -f "<their secrets>/bwi-source-deploy-key"`.
+  - b. An admin adds the new `.pub` half to `iwmiwaplus/BWI` → Settings → Deploy keys, with **write access unchecked**.
+  - c. The successor sets the private half as `SOURCE_DEPLOY_KEY` in each controller environment: `gh secret set SOURCE_DEPLOY_KEY --env production -R <repo> < <key>`.
+  - d. After a successful run, the admin deletes the old deploy key.
+- **`VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`:** leave them. They change only if the Vercel project moves to another team.
+- **App runtime secrets** (for example `ADMIN_PASSWORD` and `ADMIN_JWT_SECRET`, if the admin panel is enabled): rotate them with `scripts/vercel-env-sync.sh` from the successor's secrets file, then redeploy.
+
+### 5. Hand over the knowledge
+- Share the secrets-folder layout as **names only**: `iwmi-bwi.env`, `bwi-source-deploy-key` and its `.pub`, and `env template.md`. Never send secret values; the successor creates their own.
+- Point them to:
+  - in the source repo: `docs/DEPLOYMENT.md`, `docs/DATA-POLICY.md`, `docs/ARCHITECTURE.md` and `scripts/preflight.sh`;
+  - this README.
+- Do **one test release together**: an `-rc` tag to staging if it's configured, otherwise a small production release. The successor runs preflight, tags, writes the allow-list PR, starts the run and approves it.
+
+### 6. After the handover
+- An owner removes the outgoing person from the `iwmiwaplus` organisation and the Vercel team. Do this **only after** steps 2–5 are verified.
+- Confirm the `Production health` workflow still runs on schedule, and that the successor watches the controller repo so `incident` issues reach them.
+- The outgoing person deletes their local BWI secrets folder, deploy key and controller clone.
+
+### What breaks if you skip this
+- The outgoing owner remains the only approver, so releases stall.
+- Their Vercel token stops authorising once they leave the team, so deploys fail.
+- The controller stays under a personal account that nobody else can administer.
+
 ## Layout
 
 | Path | Contents |
