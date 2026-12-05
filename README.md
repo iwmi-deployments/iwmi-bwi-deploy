@@ -3,7 +3,7 @@
 Promotes accepted releases of Basin Water Intelligence (BWI) to Vercel and watches production.
 
 This repository contains no application source. The source is private. The controller reads one allow-listed,
-pinned release tag from the private source repository `iwmiwaplus/BWI` and deploys exactly that tag.
+pinned release tag from the private source repository `iwmi-deployments/bwi` and deploys exactly that tag.
 
 **Targets:** production (always), staging (optional)\
 **Vercel project:** `bip-iwmi`\
@@ -203,12 +203,12 @@ Facts checked against the docs (2026-12-03):
 - Vercel personal tokens belong to the account that created them, and stop working for the team when that account leaves. Replace them first and revoke them last.
 
 ### 1. Prepare the successor (before changing anything)
-- The successor has their own GitHub account, with **admin** on the source repo (`iwmiwaplus/BWI`). An org owner grants this; ideally the successor is an org owner too.
+- The successor has their own GitHub account, with **admin** on the source repo (`iwmi-deployments/bwi`). An owner of the `iwmi-deployments` organisation grants this; ideally the successor becomes an org owner too.
 - The successor is a member of the Vercel team that owns the project (`bip-iwmi`), with a role that can deploy.
 - The successor creates their own local secrets folder, a private folder outside any repo, using the layout in `env template.md`: names only, with their own values.
 
 ### 2. Move the controller repo
-- Transfer `s19835/iwmi-bwi-deploy` to the successor's personal account, or to an org account. Settings → Danger zone → Transfer, or `gh api -X POST repos/s19835/iwmi-bwi-deploy/transfer -f new_owner=<successor>`. The repo must stay **public**; on the free plan, environments only work there.
+- Transfer `iwmi-deployments/iwmi-bwi-deploy` to the successor's personal account, or to an org account. Settings → Danger zone → Transfer, or `gh api -X POST repos/iwmi-deployments/iwmi-bwi-deploy/transfer -f new_owner=<successor>`. The repo must stay **public**; on the free plan, environments only work there.
 - Then verify, and recreate anything missing (the steps in "Setup checklist for a new project" above):
   - environment `production` (and `staging`, if used) exists;
   - the required reviewer is now the **successor**, and the branch policy is `main` only;
@@ -230,7 +230,7 @@ Facts checked against the docs (2026-12-03):
   - If the team has a service account, prefer a token owned by that account, so the next handover doesn't need this step.
 - **Deploy key** (it sits in the outgoing owner's secrets folder):
   - a. The successor generates a new pair: `ssh-keygen -t ed25519 -N "" -C "bwi-deploy-controller (read-only)" -f "<their secrets>/bwi-source-deploy-key"`.
-  - b. An admin adds the new `.pub` half to `iwmiwaplus/BWI` → Settings → Deploy keys, with **write access unchecked**.
+  - b. An admin adds the new `.pub` half to `iwmi-deployments/bwi` → Settings → Deploy keys, with **write access unchecked**.
   - c. The successor sets the private half as `SOURCE_DEPLOY_KEY` in each controller environment: `gh secret set SOURCE_DEPLOY_KEY --env production -R <repo> < <key>`.
   - d. After a successful run, the admin deletes the old deploy key.
 - **`VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`:** leave them. They change only if the Vercel project moves to another team.
@@ -244,7 +244,7 @@ Facts checked against the docs (2026-12-03):
 - Do **one test release together**: an `-rc` tag to staging if it's configured, otherwise a small production release. The successor runs preflight, tags, writes the allow-list PR, starts the run and approves it.
 
 ### 6. After the handover
-- An owner removes the outgoing person from the `iwmiwaplus` organisation and the Vercel team. Do this **only after** steps 2–5 are verified.
+- An owner removes the outgoing person from the `iwmi-deployments` organisation and the Vercel team. Do this **only after** steps 2–5 are verified.
 - Confirm the `Production health` workflow still runs on schedule, and that the successor watches the controller repo so `incident` issues reach them.
 - The outgoing person deletes their local BWI secrets folder, deploy key and controller clone.
 
