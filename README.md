@@ -203,20 +203,21 @@ Facts checked against the docs (2026-12-03):
 - Vercel personal tokens belong to the account that created them, and stop working for the team when that account leaves. Replace them first and revoke them last.
 
 ### 1. Prepare the successor (before changing anything)
-- The successor has their own GitHub account, with **admin** on the source repo (`iwmi-deployments/bwi`). An owner of the `iwmi-deployments` organisation grants this; ideally the successor becomes an org owner too.
+- The successor has their own GitHub account and is an **owner** of `iwmi-deployments` (org → People → Invite → Role: Owner), which gives admin on `bwi` and `iwmi-bwi-deploy`.
 - The successor is a member of the Vercel team that owns the project (`bip-iwmi`), with a role that can deploy.
 - The successor creates their own local secrets folder, a private folder outside any repo, using the layout in `env template.md`: names only, with their own values.
 
-### 2. Move the controller repo
-- Transfer `iwmi-deployments/iwmi-bwi-deploy` to the successor's personal account, or to an org account. Settings → Danger zone → Transfer, or `gh api -X POST repos/iwmi-deployments/iwmi-bwi-deploy/transfer -f new_owner=<successor>`. The repo must stay **public**; on the free plan, environments only work there.
-- Then verify, and recreate anything missing (the steps in "Setup checklist for a new project" above):
+### 2. Repos stay in `iwmi-deployments`
+- Default: nothing moves. The successor is already an org owner (step 1). Only approvers and credentials change below.
+- Only if the repos must leave the organisation: transfer each one (`gh api -X POST repos/iwmi-deployments/<repo>/transfer -f new_owner=<org>`). The controller must stay **public**; on the free plan, environments only work there. If IWMI wants to own `iwmi-deployments` formally, an owner can switch the org to the Corporate Terms instead.
+- After a transfer only, verify, and recreate anything missing (the steps in "Setup checklist for a new project" above):
   - environment `production` (and `staging`, if used) exists;
   - the required reviewer is now the **successor**, and the branch policy is `main` only;
   - the secrets are listed (`gh secret list --env production -R <new>/iwmi-bwi-deploy`);
   - the variables `RELEASE_PROMOTER=<successor>` and `PRODUCTION_URL` are set;
   - the `protect-main` ruleset is active and the Actions workflows are enabled.
 - Update `.github/CODEOWNERS` to the successor, through a PR.
-- Everyone updates their local clone with `git remote set-url origin https://github.com/<new>/iwmi-bwi-deploy.git`.
+- After a transfer only: everyone updates their local clone with `git remote set-url origin https://github.com/<new>/iwmi-bwi-deploy.git`.
 
 ### 3. Hand over approvals
 - Add the successor as an environment reviewer **before** removing yourself, so there is never a moment with no approver.
