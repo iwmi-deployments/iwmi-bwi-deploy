@@ -1396,7 +1396,7 @@ fi
 allowlist_ok() {
   jq -e --arg re "$2" '
     (keys == ["releases", "source_repository"])
-    and .source_repository == "iwmiwaplus/BWI"
+    and .source_repository == "iwmi-deployments/bwi"
     and (.releases | type) == "object"
     and ([.releases | to_entries[]
           | select((.key | test($re) | not)
