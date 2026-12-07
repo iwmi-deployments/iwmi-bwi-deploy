@@ -569,14 +569,16 @@ mkdir -p "$F25"
 
 fx_json "$F25/valid.json"
 ident_case case25-valid "$IDENT_OK" 0 "$F25/valid.json"
+# Staging is its own Vercel project deployed with --prod: it takes the same
+# production deployment as production, and both refuse a preview deployment.
+ident_case case25-staging-valid "$IDENT_OK" 0 "$F25/valid.json" staging
 fx_preview "$F25/preview.json"
-ident_case case25-staging-valid "$IDENT_OK" 0 "$F25/preview.json" staging
 fx_preview "$F25/preview-target-word.json" '.target = "preview"'
-ident_case case25-staging-target-preview-word "$IDENT_OK" 0 "$F25/preview-target-word.json" staging
-
-# Each target refuses the other's deployment, and an unknown or missing target fails.
-ident_case case25-production-refuses-preview "$IDENT_FAIL" 1 "$F25/preview.json" production
-ident_case case25-staging-refuses-production "$IDENT_FAIL" 1 "$F25/valid.json" staging
+for t in production staging; do
+  ident_case "case25-$t-refuses-preview" "$IDENT_FAIL" 1 "$F25/preview.json" "$t"
+  ident_case "case25-$t-refuses-preview-target-word" "$IDENT_FAIL" 1 "$F25/preview-target-word.json" "$t"
+done
+# An unknown or missing target fails.
 ident_case case25-unknown-target "$IDENT_FAIL" 1 "$F25/valid.json" preview
 run_ident "$IDENT" "$F25/valid.json"
 if [ "$ID_OUT" = "$IDENT_FAIL" ] && [ "$ID_EXIT" -eq 1 ]; then
@@ -584,12 +586,12 @@ if [ "$ID_OUT" = "$IDENT_FAIL" ] && [ "$ID_EXIT" -eq 1 ]; then
 else
   bad "case25-missing-target" "out=[$ID_OUT] exit=$ID_EXIT"
 fi
-fx_preview "$F25/preview-env-production.json" '.environment = "production"'
-ident_case case25-staging-env-production "$IDENT_FAIL" 1 "$F25/preview-env-production.json" staging
-fx_preview "$F25/preview-custom-env.json" '.environment = "qa"'
-ident_case case25-staging-custom-env "$IDENT_FAIL" 1 "$F25/preview-custom-env.json" staging
-fx_preview "$F25/preview-not-ready.json" '.readyState = "BUILDING"'
-ident_case case25-staging-not-ready "$IDENT_FAIL" 1 "$F25/preview-not-ready.json" staging
+fx_json "$F25/custom-env.json" '.environment = "qa"'
+ident_case case25-staging-custom-env "$IDENT_FAIL" 1 "$F25/custom-env.json" staging
+fx_json "$F25/staging-not-ready.json" '.readyState = "BUILDING"'
+ident_case case25-staging-not-ready "$IDENT_FAIL" 1 "$F25/staging-not-ready.json" staging
+fx_json "$F25/staging-target-null.json" '.target = null'
+ident_case case25-staging-target-null "$IDENT_FAIL" 1 "$F25/staging-target-null.json" staging
 
 # Extra fields the CLI adds when present (buildMachine, warnings) do not matter.
 fx_json "$F25/extra.json" '. + {buildMachine: {cores: 4}, warnings: ["w"], aliasWarning: "w"}'
@@ -709,9 +711,9 @@ mutate() {
   fi
 }
 mutate no-ready-check not-ready-building 'and .readyState == "READY"' ''
-mutate no-target-check target-preview 'then .target == "production" and' 'then true and'
+mutate no-target-check target-preview 'and .target == "production" and' 'and true and'
 mutate no-env-check env-preview 'and .environment == "production"' 'and true'
-mutate no-staging-env-check preview-env-production 'and .environment == "preview" end' 'and true end' staging
+mutate no-target-check-staging staging-target-null 'and .target == "production" and' 'and true and' staging
 mutate no-error-check with-error 'and (has("error") | not)' ''
 mutate host-end-unanchored url-with-path 'vercel\\.app\\z' 'vercel\\.app'
 mutate host-start-unanchored url-prefixed '\\Ahttps://' 'https://'
@@ -770,9 +772,9 @@ step_body() {
 
 E26="$WORK/e2e"
 mkdir -p "$E26/bodies" "$E26/bin"
-for s in Deploy:deploy "Verify production routes:routes" "Verify staging routes:staging-routes" \
-  "Roll back production:rollback" "Record previous production:previous" \
-  "Confirm production alias:alias" "Check deployment configuration:config" \
+for s in Deploy:deploy "Verify routes:routes" \
+  "Roll back:rollback" "Record previous deployment:previous" \
+  "Confirm site alias:alias" "Check deployment configuration:config" \
   "Record promotion:record" "Build:build" "Pull Vercel configuration:pull"; do
   if ! step_body "${s%%:*}" >"$E26/bodies/${s#*:}.sh"; then
     bad "case26-extract-${s#*:}" "could not extract run body"
@@ -887,26 +889,21 @@ else
   bad "case26-deploy-production-identified" "exit=$B_EXIT out=[$B_OUT] err=[$B_ERR] output=[$(cat "$RT/github_output")] mode=$MODE26 args=[$(cat "$RT/args")]"
 fi
 URL26=$(sed -n 's/^url=//p' "$RT/github_output")
+RT0=$RT
 ID26=$(sed -n 's/^deployment_id=//p' "$RT/github_output")
 
-# Deploy, staging: no --prod, identity checked for a preview.
-new_rt
-run_body deploy TARGET=staging STUB_MODE=json STUB_JSON="$F25/preview.json"
-if [ "$B_EXIT" -eq 0 ] && [ "$(cat "$RT/github_output")" = "$IDENT_OK" ] \
-  && [ "$(cat "$RT/args")" = "deploy
---prebuilt
---format
-json
---global-config
-$RT/vercel-global
---" ]; then
-  ok "case26-deploy-staging-no-prod"
-else
-  bad "case26-deploy-staging-no-prod" "exit=$B_EXIT out=[$B_OUT] args=[$(cat "$RT/args")]"
-fi
-# A production deployment returned to a staging run, and vice versa, fail closed.
+# Deploy, staging: its own project, so --prod too and a production identity.
 new_rt
 run_body deploy TARGET=staging STUB_MODE=json
+if [ "$B_EXIT" -eq 0 ] && [ "$(cat "$RT/github_output")" = "$IDENT_OK" ] \
+  && [ "$(cat "$RT/args")" = "$(printf '%s' "$WANT_ARGS" | sed "s|$RT0|$RT|")" ]; then
+  ok "case26-deploy-staging-prod"
+else
+  bad "case26-deploy-staging-prod" "exit=$B_EXIT out=[$B_OUT] args=[$(cat "$RT/args")]"
+fi
+# A preview deployment returned to either target fails closed.
+new_rt
+run_body deploy TARGET=staging STUB_MODE=json STUB_JSON="$F25/preview.json"
 S26A="$B_OUT/$B_EXIT/$(cat "$RT/github_output")"
 new_rt
 run_body deploy TARGET=production STUB_MODE=json STUB_JSON="$F25/preview.json"
@@ -942,7 +939,7 @@ $IDENT_FAIL" ;;
   fi
 done
 
-# Pull and Build: the environment and --prod follow the target.
+# Pull and Build: every target is its own project's production.
 for t in production staging; do
   new_rt
   run_body pull TARGET="$t"
@@ -954,19 +951,13 @@ for t in production staging; do
     GITHUB_STEP_SUMMARY="$RT/gh_env" STUB_ARGS="$RT/args" TARGET="$t" \
     bash --noprofile --norc -eo pipefail "$E26/bodies/build.sh" 2>&1)
   BU_ARGS=$(cat "$RT/args")
-  case "$t" in
-    production) wp="pull
+  wp="pull
 --yes
 --environment=production
---"; wb="build
+--"
+  wb="build
 --prod
---" ;;
-    *) wp="pull
---yes
---environment=preview
---"; wb="build
---" ;;
-  esac
+--"
   if [ "$P_ARGS" = "$wp" ] && [ "$BU_ARGS" = "$wb" ]; then
     ok "case26-pull-build-$t"
   else
@@ -974,10 +965,10 @@ for t in production staging; do
   fi
 done
 
-# Record previous production: inspects the production host, records its id.
+# Record previous deployment: inspects the SITE_URL host, records its id.
 fx_inspect "$F25/prev.json" '.id = "dpl_Previous0001"'
 new_rt
-run_body previous PRODUCTION_URL="https://example-project.vercel.app" STUB_INSPECT="$F25/prev.json"
+run_body previous TARGET=production SITE_URL="https://example-project.vercel.app" STUB_INSPECT="$F25/prev.json"
 if [ "$B_EXIT" -eq 0 ] && [ "$(cat "$RT/github_output")" = "previous_deployment_id=dpl_Previous0001" ] \
   && [ "$B_OUT" = "stage vercel-inspect-previous: ok
 previous: recorded" ] \
@@ -992,7 +983,7 @@ else
 fi
 for u in "" "http://example-project.vercel.app" "https://example-project.vercel.app/x"; do
   new_rt
-  run_body previous PRODUCTION_URL="$u" STUB_INSPECT="$F25/prev.json"
+  run_body previous TARGET=production SITE_URL="$u" STUB_INSPECT="$F25/prev.json"
   if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "verify: FAIL production-url-invalid" ] && [ ! -s "$RT/args" ]; then
     ok "case26-previous-url-refused-[$u]"
   else
@@ -1000,17 +991,42 @@ for u in "" "http://example-project.vercel.app" "https://example-project.vercel.
   fi
 done
 new_rt
-run_body previous PRODUCTION_URL="https://example-project.vercel.app" STUB_INSPECT="$F25/inspect-preview.json"
+run_body previous TARGET=production SITE_URL="https://example-project.vercel.app" STUB_INSPECT="$F25/inspect-preview.json"
 if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "stage vercel-inspect-previous: ok
 $INSPECT_FAIL" ] && [ ! -s "$RT/github_output" ]; then
   ok "case26-previous-not-production-fails"
 else
   bad "case26-previous-not-production-fails" "exit=$B_EXIT out=[$B_OUT]"
 fi
-
-# Confirm production alias: the production host must now serve the new deployment.
+# Staging records its previous deployment the same way.
 new_rt
-run_body alias PRODUCTION_URL="https://example-project.vercel.app" DEPLOYMENT_ID="$FX_ID" \
+run_body previous TARGET=staging SITE_URL="https://example-staging.vercel.app" STUB_INSPECT="$F25/prev.json"
+if [ "$B_EXIT" -eq 0 ] && [ "$(cat "$RT/github_output")" = "previous_deployment_id=dpl_Previous0001" ] \
+  && grep -qx 'example-staging.vercel.app' "$RT/args"; then
+  ok "case26-previous-staging-recorded"
+else
+  bad "case26-previous-staging-recorded" "exit=$B_EXIT out=[$B_OUT] output=[$(cat "$RT/github_output")]"
+fi
+# No deployment yet (inspect fails): staging's first release records none; production refuses.
+new_rt
+run_body previous TARGET=staging SITE_URL="https://example-staging.vercel.app"
+if [ "$B_EXIT" -eq 0 ] && [ "$(printf '%s' "$B_OUT" | tail -n 1)" = "previous: none" ] \
+  && [ ! -s "$RT/github_output" ]; then
+  ok "case26-previous-staging-first-release-none"
+else
+  bad "case26-previous-staging-first-release-none" "exit=$B_EXIT out=[$B_OUT] output=[$(cat "$RT/github_output")]"
+fi
+new_rt
+run_body previous TARGET=production SITE_URL="https://example-project.vercel.app"
+if [ "$B_EXIT" -ne 0 ] && ! printf '%s' "$B_OUT" | grep -q 'previous: none' && [ ! -s "$RT/github_output" ]; then
+  ok "case26-previous-production-missing-refused"
+else
+  bad "case26-previous-production-missing-refused" "exit=$B_EXIT out=[$B_OUT]"
+fi
+
+# Confirm site alias: the SITE_URL host must now serve the new deployment.
+new_rt
+run_body alias SITE_URL="https://example-project.vercel.app" DEPLOYMENT_ID="$FX_ID" \
   STUB_INSPECT="$F25/inspect.json"
 if [ "$B_EXIT" -eq 0 ] && [ "$B_OUT" = "alias: ok" ] && grep -qx -- "--global-config" "$RT/args"; then
   ok "case26-alias-confirmed"
@@ -1018,7 +1034,7 @@ else
   bad "case26-alias-confirmed" "exit=$B_EXIT out=[$B_OUT] args=[$(cat "$RT/args")]"
 fi
 new_rt
-run_body alias PRODUCTION_URL="https://example-project.vercel.app" DEPLOYMENT_ID="$FX_ID" \
+run_body alias SITE_URL="https://example-project.vercel.app" DEPLOYMENT_ID="$FX_ID" \
   STUB_INSPECT="$F25/prev.json"
 if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "verify: FAIL alias-not-updated" ] \
   && [ "$(grep -c '^inspect$' "$RT/args")" -eq 6 ]; then
@@ -1027,39 +1043,39 @@ else
   bad "case26-alias-not-updated-fails" "exit=$B_EXIT out=[$B_OUT]"
 fi
 
-# Verify production routes: PRODUCTION_URL (not the deployment URL), / and /api/health.
+# Verify routes: SITE_URL (not the deployment URL), / and /api/health.
 new_rt
-run_body routes PRODUCTION_URL="https://example-project.vercel.app" DEPLOY_URL="$URL26"
+run_body routes SITE_URL="https://example-project.vercel.app" DEPLOY_URL="$URL26"
 if [ "$B_EXIT" -eq 0 ] && [ "$B_OUT" = "routes: ok" ] \
   && grep -q 'https://example-project.vercel.app/ *$' "$RT/curl.log" \
   && grep -q 'https://example-project.vercel.app/api/health *$' "$RT/curl.log" \
   && ! grep -q "$FX_HOST" "$RT/curl.log"; then
-  ok "case26-production-routes-use-production-url"
+  ok "case26-routes-use-site-url"
 else
-  bad "case26-production-routes-use-production-url" "exit=$B_EXIT out=[$B_OUT] curl=[$(cat "$RT/curl.log")]"
+  bad "case26-routes-use-site-url" "exit=$B_EXIT out=[$B_OUT] curl=[$(cat "$RT/curl.log")]"
 fi
 new_rt
-run_body routes PRODUCTION_URL="https://example-project.vercel.app" STUB_CODES="/api/health=500"
+run_body routes SITE_URL="https://example-project.vercel.app" STUB_CODES="/api/health=500"
 if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "route / 200
 route /api/health 500
 headers: ok
 routes: FAIL" ] && [ "$(grep -c '/api/health' "$RT/curl.log")" -eq 3 ]; then
-  ok "case26-production-routes-500-fails-after-retries"
+  ok "case26-routes-500-fails-after-retries"
 else
-  bad "case26-production-routes-500-fails-after-retries" "exit=$B_EXIT out=[$B_OUT]"
+  bad "case26-routes-500-fails-after-retries" "exit=$B_EXIT out=[$B_OUT]"
 fi
 for u in "" "http://example-project.vercel.app"; do
   new_rt
-  run_body routes PRODUCTION_URL="$u"
+  run_body routes SITE_URL="$u"
   if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "verify: FAIL production-url-invalid
 routes: FAIL" ] && [ ! -s "$RT/curl.log" ]; then
-    ok "case26-production-routes-url-refused-[$u]"
+    ok "case26-routes-url-refused-[$u]"
   else
-    bad "case26-production-routes-url-refused-[$u]" "exit=$B_EXIT out=[$B_OUT]"
+    bad "case26-routes-url-refused-[$u]" "exit=$B_EXIT out=[$B_OUT]"
   fi
 done
 
-# Roll back production: rollback to the recorded previous id; only the fixed lines.
+# Roll back: rollback to the recorded previous id; only the fixed lines.
 new_rt
 run_body rollback PREVIOUS_ID="dpl_Previous0001"
 if [ "$B_EXIT" -eq 1 ] && [ -z "$B_ERR" ] && [ "$B_OUT" = "rollback: ok" ] \
@@ -1092,40 +1108,7 @@ for p in "" "dpl_x;id" "--help"; do
   fi
 done
 
-# Verify staging routes: deployment URL, bypass header from a 600 file, never in argv.
-BYPASS="FxBypassSecret0123456789abcdefAB"
-new_rt
-run_body staging-routes DEPLOY_URL="$URL26" VERCEL_AUTOMATION_BYPASS_SECRET="$BYPASS"
-LEFT26=$(find "$RT" -maxdepth 1 -name 'bypass.*')
-if [ "$B_EXIT" -eq 0 ] && [ "$B_OUT" = "routes: ok" ] && [ -z "$B_ERR" ] \
-  && ! grep -q "$BYPASS" "$RT/curl.log" \
-  && [ "$(sort -u "$RT/curl-headers")" = "mode=600 x-vercel-protection-bypass: $BYPASS" ] \
-  && [ "$(grep -c "" "$RT/curl-headers")" -eq 2 ] \
-  && grep -q "https://$FX_HOST/ *\$" "$RT/curl.log" \
-  && grep -q "https://$FX_HOST/api/health *\$" "$RT/curl.log" \
-  && [ -z "$LEFT26" ]; then
-  ok "case26-staging-routes-bypass-from-file"
-else
-  bad "case26-staging-routes-bypass-from-file" "exit=$B_EXIT out=[$B_OUT] headers=[$(cat "$RT/curl-headers")] left=[$LEFT26]"
-fi
-new_rt
-run_body staging-routes DEPLOY_URL="$URL26" VERCEL_AUTOMATION_BYPASS_SECRET="$BYPASS" STUB_CODES="/=401"
-if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "routes: FAIL / 401" ] && ! printf '%s' "$B_OUT$B_ERR" | grep -q "$BYPASS"; then
-  ok "case26-staging-routes-401-fails"
-else
-  bad "case26-staging-routes-401-fails" "exit=$B_EXIT out=[$B_OUT]"
-fi
-for s in "" "short" "$(printf 'FxBypassSecret0123456789\nx-evil: 1')"; do
-  new_rt
-  run_body staging-routes DEPLOY_URL="$URL26" VERCEL_AUTOMATION_BYPASS_SECRET="$s"
-  if [ "$B_EXIT" -ne 0 ] && [ "$B_OUT" = "verify: FAIL deployment-config-missing" ] && [ ! -s "$RT/curl.log" ]; then
-    ok "case26-staging-routes-bad-secret-refused"
-  else
-    bad "case26-staging-routes-bad-secret-refused" "exit=$B_EXIT out=[$B_OUT]"
-  fi
-done
-
-# Check deployment configuration: per-target secrets and PRODUCTION_URL.
+# Check deployment configuration: the environment's secrets and SITE_URL, any target.
 # cfg NAME WANT_OUT [VAR=VALUE...] (the four common secrets are set unless overridden)
 cfg() {
   name=$1 want=$2
@@ -1139,14 +1122,14 @@ cfg() {
     bad "case26-config-$name" "exit=$C_EXIT out=[$C_OUT]"
   fi
 }
-cfg production-ok "config: ok" TARGET=production PRODUCTION_URL=https://example-project.vercel.app
-cfg production-no-url "verify: FAIL production-url-invalid" TARGET=production
-cfg production-http-url "verify: FAIL production-url-invalid" TARGET=production PRODUCTION_URL=http://example-project.vercel.app
-cfg production-no-token "verify: FAIL deployment-config-missing" TARGET=production PRODUCTION_URL=https://example-project.vercel.app VERCEL_TOKEN=
-cfg production-no-key "verify: FAIL deployment-config-missing" TARGET=production PRODUCTION_URL=https://example-project.vercel.app SOURCE_DEPLOY_KEY=
-cfg staging-ok "config: ok" TARGET=staging VERCEL_AUTOMATION_BYPASS_SECRET="$BYPASS"
-cfg staging-no-bypass "verify: FAIL deployment-config-missing" TARGET=staging
-cfg staging-no-secrets "verify: FAIL deployment-config-missing" TARGET=staging VERCEL_AUTOMATION_BYPASS_SECRET="$BYPASS" VERCEL_PROJECT_ID=
+cfg site-ok "config: ok" SITE_URL=https://example-project.vercel.app
+cfg no-url "verify: FAIL production-url-invalid"
+cfg http-url "verify: FAIL production-url-invalid" SITE_URL=http://example-project.vercel.app
+cfg no-token "verify: FAIL deployment-config-missing" SITE_URL=https://example-project.vercel.app VERCEL_TOKEN=
+cfg no-key "verify: FAIL deployment-config-missing" SITE_URL=https://example-project.vercel.app SOURCE_DEPLOY_KEY=
+cfg no-project "verify: FAIL deployment-config-missing" SITE_URL=https://example-project.vercel.app VERCEL_PROJECT_ID=
+# The old production-only variable is not enough: SITE_URL comes from the environment.
+cfg production-url-ignored "verify: FAIL production-url-invalid" PRODUCTION_URL=https://example-project.vercel.app
 
 # Record promotion: the deployment id, never the URL.
 : >"$RT/summary"
@@ -1439,8 +1422,9 @@ done
 ## --- Case 27: workflow structure -------------------------------------------------------
 # Promote: secrets appear only in promote-job step env, never in a run: or with:,
 # a job- or workflow-level env, or the un-gated preflight job; exactly the five
-# expected secrets; the bypass secret only where staging needs it; environment and
-# concurrency follow the target; no database stage. Health: no secrets, only
+# expected secrets; environment and concurrency follow the target; no step branches
+# on the target except Deploy and Record previous (both via TARGET); SITE_URL,
+# never PRODUCTION_URL, in the promote workflow; no database stage. Health: no secrets, only
 # contents read and issues write, every 30 minutes plus manual dispatch.
 
 # shellcheck disable=SC2016 # ruby program; ${{ }} are literal workflow expressions
@@ -1458,15 +1442,13 @@ W27=$(ruby -ryaml -e '
         v.to_s.scan(/secrets\.([A-Z_]+)/) do |m|
           used << m[0]
           problems << "secret-in-#{jname}" if jname != "promote"
-          if m[0] == "VERCEL_AUTOMATION_BYPASS_SECRET" &&
-             !["Check deployment configuration", "Verify staging routes"].include?(st["name"])
-            problems << "bypass-in-#{st["name"]}"
-          end
         end
       end
     end
   end
-  problems << "secret-set" if used.uniq.sort != %w[SOURCE_DEPLOY_KEY VERCEL_AUTOMATION_BYPASS_SECRET VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN]
+  problems << "secret-set" if used.uniq.sort != %w[SOURCE_DEPLOY_KEY VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN]
+  problems << "production-url-in-promote" if File.read(ARGV[0]).include?("PRODUCTION_URL")
+  problems << "bypass-secret" if File.read(ARGV[0]).include?("BYPASS")
   inputs = w[true]["workflow_dispatch"]["inputs"] rescue w["on"]["workflow_dispatch"]["inputs"]
   t = inputs["target"]
   problems << "target-input" unless t["type"] == "choice" && t["options"] == %w[production staging] && t["default"] == "production"
@@ -1474,13 +1456,14 @@ W27=$(ruby -ryaml -e '
   problems << "concurrency" if w["concurrency"]["group"] != "promote-${{ inputs.target }}"
   problems << "supabase" if File.read(ARGV[0]).downcase.include?("supabase")
   steps = w["jobs"]["promote"]["steps"]
-  rb = steps.find { |s| s["name"] == "Roll back production" }
-  problems << "rollback-if" unless rb && rb["if"] == "failure() && inputs.target == '"'"'production'"'"' && steps.routes.outcome == '"'"'failure'"'"'"
+  rb = steps.find { |s| s["name"] == "Roll back" }
+  problems << "rollback-if" unless rb && rb["if"] == "failure() && steps.routes.outcome == '"'"'failure'"'"'"
+  steps.each { |st| problems << "target-if-#{st["name"]}" if st["if"].to_s.include?("inputs.target") }
   names = steps.map { |s| s["name"] }
-  order = ["Record previous production", "Build", "Verify tools", "Deploy", "Confirm production alias",
-           "Verify production routes", "Roll back production"]
+  order = ["Record previous deployment", "Build", "Verify tools", "Deploy", "Confirm site alias",
+           "Verify routes", "Roll back"]
   problems << "step-order" unless order.map { |n| names.index(n) }.each_cons(2).all? { |a, b| a && b && a < b }
-  problems << "previous-before-install" unless names.index("Install") < names.index("Record previous production")
+  problems << "previous-before-install" unless names.index("Install") < names.index("Record previous deployment")
 
   h = YAML.load_file(ARGV[1])
   hon = h[true] || h["on"]

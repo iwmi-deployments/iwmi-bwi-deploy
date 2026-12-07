@@ -11,9 +11,9 @@
 #   and when present buildMachine, warning, warnings, aliasWarning, aliasError,
 #   error; the deploy command adds deploymentProtection (and verification only
 #   with --verify, which the workflow does not pass).
-# TARGET is the workflow target:
-#   production: target "production" and environment "production";
-#   staging:    target null (or "preview") and environment "preview".
+# TARGET is the workflow target, production or staging. Each target is its own
+# Vercel project deployed with --prod, so both need target "production" and
+# environment "production".
 # On success prints exactly two lines:
 #   deployment_id=<id>
 #   url=https://<host>
@@ -36,14 +36,12 @@ case "$2" in
   *) fail ;;
 esac
 
-IDENTITY=$(jq -r -s --arg want "$2" '
+IDENTITY=$(jq -r -s '
   if length != 1 or (.[0] | type) != "object" then error("shape") else .[0] end
   | if (.id | type) == "string" and (.id | test("\\Adpl_[A-Za-z0-9]+\\z"))
       and (.url | type) == "string"
       and (.url | test("\\Ahttps://[a-z0-9-]+(\\.[a-z0-9-]+)*\\.vercel\\.app\\z"))
-      and (if $want == "production"
-             then .target == "production" and .environment == "production"
-             else (.target == null or .target == "preview") and .environment == "preview" end)
+      and .target == "production" and .environment == "production"
       and .readyState == "READY"
       and (has("error") | not)
     then "deployment_id=\(.id)\nurl=\(.url)"
