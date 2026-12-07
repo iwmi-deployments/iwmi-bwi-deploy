@@ -3,6 +3,6 @@
 /releases/ @s19835
 /scripts/ @s19835
 /tools/ @s19835
-# A second reviewer: list both owners on each line, then require two approvals
-# in branch protection, e.g.
+# A second reviewer: list both owners on each line, then raise the ruleset's
+# required approvals to 1 (a reviewer who is not the author), e.g.
 # /releases/ @s19835 @<second-reviewer>
