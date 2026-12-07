@@ -1,4 +1,10 @@
 {
   "source_repository": "iwmi-deployments/bwi",
-  "releases": {}
+  "releases": {
+    "v0.2.0-rc.1": {
+      "tag_object": "8063aa4934c0a5bbdf89a7b27a9cf44477d68a89",
+      "commit": "b9173a3a6b19ce9873d53e3ed080b463cb2a8173",
+      "tree": "2709ea5924dfe1e766bf2c07239a86913110fd16"
+    }
+  }
 }
