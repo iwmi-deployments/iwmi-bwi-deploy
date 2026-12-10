@@ -5,6 +5,11 @@
       "tag_object": "8063aa4934c0a5bbdf89a7b27a9cf44477d68a89",
       "commit": "b9173a3a6b19ce9873d53e3ed080b463cb2a8173",
       "tree": "2709ea5924dfe1e766bf2c07239a86913110fd16"
+    },
+    "v0.2.0-rc.2": {
+      "tag_object": "51e637acaa18b1016be0996b09ff877605980315",
+      "commit": "6d93cc65b4cc4b2deee3bc4615c5903b3fdcde60",
+      "tree": "8babc0c11f1ba98ab360f676977ee2b77f0cd5a3"
     }
   }
 }
