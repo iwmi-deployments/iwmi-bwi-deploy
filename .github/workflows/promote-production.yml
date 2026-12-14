@@ -192,7 +192,9 @@ jobs:
           ln -s "$D/zig/ziglang/zig" "$D/bin/zig"
           tar -xJf "$D/czb.tar.xz" -C "$D/bin" --strip-components=1 cargo-zigbuild-x86_64-unknown-linux-gnu/cargo-zigbuild
           command -v cargo >/dev/null || { printf 'rust-tools: FAIL no cargo\n'; exit 1; }
-          PATH="$D/bin:$PATH" bash "$GITHUB_WORKSPACE/scripts/quiet.sh" rust-tools cargo zigbuild --version
+          # `cargo zigbuild --version` is not a valid call (exit 2); check each binary directly.
+          bash "$GITHUB_WORKSPACE/scripts/quiet.sh" rust-tools-zig "$D/bin/zig" version
+          bash "$GITHUB_WORKSPACE/scripts/quiet.sh" rust-tools-czb "$D/bin/cargo-zigbuild" --version
 
       # Recorded before any application code runs; a step output is held by the
       # runner, out of reach of the build. Re-checked in "Verify tools".
