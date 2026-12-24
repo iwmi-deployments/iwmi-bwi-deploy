@@ -75,6 +75,11 @@
       "tag_object": "7b3c75cf957d0eec7bc5e72f330b142a1315cb6f",
       "commit": "b747d4e59c0fb8866adcbfe0fefcd477018e4805",
       "tree": "40c3105905522ceb7b2bc2c29b64f1908576d3f1"
+    },
+    "v0.2.0-rc.17": {
+      "tag_object": "89451ed3ceaeede286f4b410c24698871b504e4f",
+      "commit": "48375f59bc88c80160d9ecca6f9f07b4c22d3e55",
+      "tree": "3ce9be4aced5f5d7bd8b7ed86814ec2ecf72889c"
     }
   }
 }
